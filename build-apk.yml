@@ -1,0 +1,333 @@
+name: Build APK
+on:
+  workflow_dispatch:
+env:
+  APP_URL: https://192.168.100.26:8443/m/
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Generate Android project
+        run: |
+          set -e
+          CRT=$(ls ./*.crt 2>/dev/null | head -n1)
+          if [ -z "$CRT" ]; then echo "ERROR: no .crt file in repository root"; exit 1; fi
+          mkdir -p proj && cd proj
+          mkdir -p app/src/main/java/ir/fieldops/app app/src/main/res/xml app/src/main/res/values app/src/main/res/raw app/src/main/res/mipmap-xxxhdpi
+          cp "../$CRT" app/src/main/res/raw/fieldops.crt
+          cat > app/src/main/res/values/server.xml <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_url" translatable="false">${APP_URL}</string>
+          </resources>
+          EOF
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "FieldOps"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'ir.fieldops.app'
+              compileSdk 34
+
+              defaultConfig {
+                  applicationId 'ir.fieldops.app'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              buildTypes {
+                  release { minifyEnabled false }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+                  encoding 'UTF-8'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.core:core:1.13.1'
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="@string/app_name"
+                  android:networkSecurityConfig="@xml/network_security_config"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="false"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.files"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/network_security_config.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <!-- گواهی سرور (res/raw/fieldops.crt) داخل خود برنامه مورد اعتماد است؛ نصب روی گوشی لازم نیست. -->
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="false">
+                  <trust-anchors>
+                      <certificates src="system" />
+                      <certificates src="@raw/fieldops" />
+                  </trust-anchors>
+              </base-config>
+          </network-security-config>
+          EOF
+          cat > app/src/main/res/xml/file_paths.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths>
+              <cache-path name="camera" path="camera/" />
+          </paths>
+          EOF
+          cat > app/src/main/res/values/strings.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">عملیات میدانی</string>
+              <string name="choose_file">انتخاب فایل یا عکس</string>
+              <string name="offline_title">اتصال به سرور برقرار نشد</string>
+              <string name="offline_text">Wi-Fi سازمان وصل است؟ اگر اولین بار است که برنامه را باز می‌کنید باید به شبکهٔ سازمان وصل باشید.</string>
+              <string name="offline_retry">تلاش دوباره</string>
+          </resources>
+          EOF
+          cat > app/src/main/java/ir/fieldops/app/MainActivity.java <<'EOF'
+          package ir.fieldops.app;
+
+          import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          import androidx.core.content.FileProvider;
+
+          import java.io.File;
+
+          /** پوستهٔ ساده: همان اپ وب (/m/) را با گواهی داخلی خود برنامه نشان می‌دهد. */
+          public class MainActivity extends Activity {
+              private static final int REQ_FILE = 1001;
+
+              private WebView web;
+              private String appUrl;
+              private String host;
+              private ValueCallback<Uri[]> filePathCallback;
+              private Uri cameraUri;
+              private File cameraFile;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  appUrl = getString(R.string.app_url);
+                  host = Uri.parse(appUrl).getHost();
+
+                  web = new WebView(this);
+                  setContentView(web);
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(false);
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if (host != null && host.equals(u.getHost())) return false;
+                          try {
+                              startActivity(new Intent(Intent.ACTION_VIEW, u));
+                          } catch (Exception ignored) { }
+                          return true;
+                      }
+
+                      @Override
+                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) showOffline();
+                      }
+                  });
+
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView w, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                          filePathCallback = cb;
+                          Intent chooser = Intent.createChooser(p.createIntent(), getString(R.string.choose_file));
+                          if (wantsImage(p)) {
+                              Intent cam = buildCameraIntent();
+                              if (cam != null) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{cam});
+                          }
+                          try {
+                              startActivityForResult(chooser, REQ_FILE);
+                          } catch (Exception e) {
+                              filePathCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+                  });
+
+                  if (savedInstanceState != null) web.restoreState(savedInstanceState);
+                  else web.loadUrl(appUrl);
+              }
+
+              private boolean wantsImage(WebChromeClient.FileChooserParams p) {
+                  String[] types = p.getAcceptTypes();
+                  if (types == null || types.length == 0) return true;
+                  for (String t : types) {
+                      if (t == null || t.isEmpty() || t.startsWith("image") || t.equals("*/*")) return true;
+                  }
+                  return false;
+              }
+
+              private Intent buildCameraIntent() {
+                  try {
+                      File dir = new File(getCacheDir(), "camera");
+                      //noinspection ResultOfMethodCallIgnored
+                      dir.mkdirs();
+                      cameraFile = File.createTempFile("photo_", ".jpg", dir);
+                      cameraUri = FileProvider.getUriForFile(this, getPackageName() + ".files", cameraFile);
+                      Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                      i.putExtra(MediaStore.EXTRA_OUTPUT, cameraUri);
+                      i.setClipData(ClipData.newRawUri("", cameraUri));
+                      i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      return i;
+                  } catch (Exception e) {
+                      cameraUri = null;
+                      cameraFile = null;
+                      return null;
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+                  if (requestCode != REQ_FILE || filePathCallback == null) {
+                      super.onActivityResult(requestCode, resultCode, data);
+                      return;
+                  }
+                  Uri[] results = null;
+                  if (resultCode == RESULT_OK) {
+                      boolean noPick = data == null || (data.getData() == null && data.getClipData() == null);
+                      if (noPick) {
+                          if (cameraUri != null && cameraFile != null && cameraFile.length() > 0) {
+                              results = new Uri[]{cameraUri};
+                          }
+                      } else {
+                          results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+                      }
+                  }
+                  filePathCallback.onReceiveValue(results);
+                  filePathCallback = null;
+                  cameraUri = null;
+              }
+
+              private void showOffline() {
+                  String html = "<html dir='rtl'><head><meta charset='utf-8'>"
+                          + "<meta name='viewport' content='width=device-width,initial-scale=1'></head>"
+                          + "<body style='font:16px/1.9 sans-serif;padding:24px;background:#f4f6fa;color:#1d2433'>"
+                          + "<h3>" + getString(R.string.offline_title) + "</h3>"
+                          + "<p>" + getString(R.string.offline_text) + "</p>"
+                          + "<p><a href='" + appUrl + "' style='display:block;background:#2b5cb8;color:#fff;"
+                          + "text-align:center;padding:12px;border-radius:10px;text-decoration:none'>"
+                          + getString(R.string.offline_retry) + "</a></p></body></html>";
+                  web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle outState) {
+                  super.onSaveInstanceState(outState);
+                  web.saveState(outState);
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  web.onPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  web.onResume();
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack();
+                  else super.onBackPressed();
+              }
+          }
+          EOF
+          base64 -d > app/src/main/res/mipmap-xxxhdpi/ic_launcher.png <<'EOF'
+          iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAIAAADdvvtQAAAEOUlEQVR4Xu3dzY3bRhyHYW7gOtKAfUoTvqYAG6nDCHxMIYEb8NGuwUBOriCVBAGBjZHVx2h+lPgfzvOcfJAoYubdEbkaa59ev/uyQK+fep8I/xIQEQERERARAREREBEBEREQEQERERARAREREBEBEREQEQERERARAREREBEBEREQEQERERARAREREBEBEREQEQERERARARF5FT37br5/enu3Yw/szfuv1c7+qdrXu0jnqlIZ1XoLU0+LUqNUZQUqNSijqLAU1VqBGE6JgCw/fSqM2/4BVRiFce0+evsHxNB2Dmj3H6AD2HcMdw6I0QmIiICICIiIgIgIiIiAiAiIiICICIiIgIgIiIiAiAiIiICICIiIgIgIiEjR/9r8GH9+/usxL9Ttt19/6X7uY8y7AtWvZ1kGOMlJAxqinlXxU500ILYiICICIjJpQPXvbp4VP9VJA1qW6hOzKl7Pssz9e6D601PfvCsQmxAQEQERERARAREREBEBEREQEQERERARAREREJGpN9Vftft20vof91qBztq9nvobopdFQGdUqGdV50xOsgIRERARARER0Gl1bn/qnIlroNtUmLkK53CZ3wNdUn/+ductjIiAiAiIiICICIiIgIgIiIiAiAiIiICICIiIgIj4MDV11y2n9T/NtQJF7lpP/Q3RNtVH7l3P6jGv0s0KRERARARERED9HnOL9JhX6SagyDq7H799iI5yXvF6Zv+m+k2s9Xz89uHvP75ucsCxWIEiP//+9vn5P/57HgLq97KYCRsSUKdzrczWkIB6XK5kqoYEdLOWPloecwwCuk1jGfPckQnoBup5SUAbm2ftWQmoVcvyM1s9AmqlnnOsQNep5wIBXaGeywR0iXquEtBZLfUgoNMa65nwtut/DhJQ43w3ajyaeg5yG7/Od+OsX9V4HPWshl+Btt3SpZ5bjR3Qtlu61NNh4IC23dKlnj6jBrTtli71dBsyoJb5bnnMqvGRrppPGjKgxrlsKaPlMcvS+ooTGjKg9hlt7OOyxl7nNGpANzWUXG6r57KBA2pv6OSFTsvipJ6rxg6ouyH1bGX4gDoaUs+GjhBQR0OumrdykIDWhlyyPN5xAlrlDeVHmMrRAgobUs+tDhhQd0Pq6XDMgDoaUk+fwwZ0U0Pq6XbkgBobUk/i4AFdbUg9oeMHdLKhtRv15Gb5c08vW1HPJqZYgbgfAREREBEBEREQEQERERARAREREBEBEREQkZ0DevN+xj8Tua19x3DngBjd/gHt+wM0ut1Hb/+AlmX/URjU7vUc4Us22dfT63df9j2DH33/9N9f0eaCCmvPqsRb2LM641JZqVGqtQI9sxSdVCqdVdGAGEWttzCGIyAiAiIiICICIiIgIgIiIiAiAiIiICICIiIgIgIiIiAiAiIiICICIiIgIgIiIiAiAiIiICICIiIgIgIi8g8SQwAZk7driwAAAABJRU5ErkJggg==
+          EOF
+      - name: Build
+        working-directory: proj
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fieldops-apk
+          path: proj/app/build/outputs/apk/debug/app-debug.apk
